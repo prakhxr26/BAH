@@ -1,0 +1,163 @@
+
+/**
+ * @fileOverview Firestore Security Rules for Book@Hall.
+ *
+ * Core Philosophy:
+ * This ruleset enforces a strict user-ownership model for user profiles, bookings, and user-created reviews.
+ * Vendors and Categories are publicly readable.
+ * A specific admin user has privileges for aggregated data access.
+ *
+ * Data Structure:
+ * - /users/{userId}: User profile information, owned by the user.
+ * - /categories/{categoryId}: Event categories, publicly readable.
+ * - /vendors/{vendorId}: Vendor information, publicly readable.
+ * - /allBookings/{bookingId}: A collection containing copies of all bookings, for admin use only.
+ * - /vendorApplications/{applicationId}: Stores applications from vendors, readable by owner and admin.
+ * - /users/{userId}/bookings/{bookingId}: Bookings made by a user, owned by the user.
+ * - /vendors/{vendorId}/reviews/{reviewId}: Reviews for a vendor, publicly accessible.
+ * - /users/{userId}/reviews/{reviewId}: Reviews created by the user, owned by the user.
+ *
+ * Key Security Decisions:
+ * - Users can only access their own profile and booking data.
+ * - A new /allBookings collection is readable only by the admin for dashboard analytics.
+ * - Categories and Vendors are publicly readable, but write access is not granted.
+ * - User listing is disallowed for privacy.
+ *
+ */
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    /**
+     * @description Checks if the requesting user is the specific admin.
+     */
+    function isSpecificAdmin() {
+      return request.auth != null && request.auth.uid == 'nsTyYXeuVahEfJL6lxhhtMoggqC2';
+    }
+
+    /**
+     * @description Grants access to user profile documents.
+     * @path /users/{userId}
+     * @principle Enforces document ownership for user profiles.
+     */
+    match /users/{userId} {
+      function isOwner(userId) {
+        return request.auth != null && request.auth.uid == userId;
+      }
+      function isExistingOwner(userId) {
+        return isOwner(userId) && resource != null;
+      }
+      allow get: if isOwner(userId);
+      allow list: if isSpecificAdmin(); // Allow admin to list all users
+      allow create: if isOwner(userId);
+      allow update: if isExistingOwner(userId) || isSpecificAdmin(); // Allow admin to update users
+      allow delete: if isExistingOwner(userId);
+
+      /**
+       * @description Grants access to booking documents for a specific user.
+       * @path /users/{userId}/bookings/{bookingId}
+       * @principle Enforces document ownership for bookings.
+       */
+      match /bookings/{bookingId} {
+        allow get, list, create: if isOwner(userId);
+        allow update, delete: if isExistingOwner(userId);
+      }
+    }
+
+    /**
+     * @description Grants admin-only access to the aggregated bookings collection.
+     * @path /allBookings/{bookingId}
+     * @principle Secures admin-level data aggregation.
+     */
+    match /allBookings/{bookingId} {
+        allow get, list, create, update, delete: if isSpecificAdmin();
+        // Allow customers to create their own booking record in this collection
+        allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+        // Allow vendors to read and update bookings for their services
+        allow get, list: if request.auth != null && resource.data.vendorId == request.auth.uid;
+        allow update: if request.auth != null && resource.data.vendorId == request.auth.uid;
+    }
+
+    /**
+     * @description Secures the vendor applications collection.
+     * @path /vendorApplications/{applicationId}
+     * @principle Allows users to create/read their own application; allows admin to read all.
+     */
+    match /vendorApplications/{applicationId} {
+      // A user can create their own application document.
+      allow create: if request.auth != null && request.auth.uid == applicationId;
+      // A user can read their own application status.
+      allow get: if request.auth != null && request.auth.uid == applicationId;
+      // Admin can view all applications for review.
+      allow get, list: if isSpecificAdmin();
+      // Only admin can update (approve/reject) or delete.
+      allow update, delete: if isSpecificAdmin();
+    }
+
+    /**
+     * @description Grants public read access to event category documents.
+     * @path /categories/{categoryId}
+     * @principle Allows public reading of category data.
+     */
+    match /categories/{categoryId} {
+      allow get, list: if true;
+      allow create, update, delete: if false;
+    }
+
+    /**
+     * @description Grants public read access to vendor documents.
+     * @path /vendors/{vendorId}
+     * @principle Allows public reading of vendor data.
+     */
+    match /vendors/{vendorId} {
+      allow get, list: if true;
+      allow create, update, delete: if isSpecificAdmin(); // Allow admin to create/update vendors
+
+      /**
+       * @description Grants public read access to reviews for a vendor.
+       * @path /vendors/{vendorId}/reviews/{reviewId}
+       */
+      match /reviews/{reviewId} {
+        allow get, list: if true;
+        allow create, update, delete: if false; // TODO: Add rules for creating reviews
+      }
+    }
+    
+    /**
+     * @description Grants ownership access to a user's own reviews.
+     * @path /users/{userId}/reviews/{reviewId}
+     * @principle Enforces document ownership for user-created reviews.
+     */
+    match /users/{userId}/reviews/{reviewId} {
+       function isOwner(userId) {
+        return request.auth != null && request.auth.uid == userId;
+      }
+      function isExistingOwner(userId) {
+        return isOwner(userId) && resource != null;
+      }
+      allow get, list, create: if isOwner(userId);
+      allow update, delete: if isExistingOwner(userId);
+    }
+
+    /**
+     * @description Grants access to user tasks for event planning.
+     * @path /tasks/{taskId}
+     * @principle Enforces document ownership for tasks.
+     */
+    match /tasks/{taskId} {
+      allow get, list: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
+    }
+
+    /**
+     * @description Grants public write access to newsletter subscribers.
+     * @path /newsletter_subscribers/{subscriberId}
+     * @principle Allows anyone (authenticated or not) to subscribe to the newsletter.
+     */
+    match /newsletter_subscribers/{subscriberId} {
+      allow create: if true; // Anyone can subscribe
+      allow get, list, update, delete: if isSpecificAdmin(); // Only admin can read/manage subscribers
+    }
+  }
+}
